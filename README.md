@@ -7,7 +7,7 @@ A desktop-first network operations dashboard for regional outage visibility, mon
 - **Frontend:** React 18 + Vite, custom dark NOC interface.
 - **Backend:** Cloudflare Worker serving static assets and same-origin JSON APIs.
 - **Data source:** Google Sheets API using a server-side service account.
-- **Analytics:** `src/lib/analytics.js` normalizes source fields, groups monthly activity by province, calculates SLA status, reads the DAILY REPORT matrix, and surfaces data-quality exceptions.
+- **Analytics:** `src/analytics.js` normalizes source fields, groups monthly activity by province, calculates SLA status, reads the DAILY REPORT matrix, and surfaces data-quality exceptions.
 
 Google credentials never enter the browser bundle. The Worker uses the read-only Sheets OAuth scope. No spreadsheet export or source records are committed to this repository.
 
@@ -53,11 +53,13 @@ This project uses Cloudflare Workers Static Assets (not Pages).
 1. Confirm the Google Sheets API is enabled in the Google Cloud project.
 2. Share the workbook with the service account email as **Viewer**.
 3. Set the Worker variable `GOOGLE_SPREADSHEET_ID` to the workbook ID.
-4. Protect the Worker hostname with a **Cloudflare Access self-hosted application** and an allow policy for the NOC users. Keep the Access application on the whole dashboard hostname, not just the HTML route. The Worker also fails closed on data APIs until the following non-secret variables are configured:
-   - `CF_ACCESS_TEAM_DOMAIN` — for example, `your-team.cloudflareaccess.com` (hostname only).
-   - `CF_ACCESS_AUD` — the Access application's Audience (AUD) tag.
+4. Enable Cloudflare Access on the Worker's `workers.dev` hostname (or protect the custom hostname with a Cloudflare Access self-hosted application). In Cloudflare, go to **Workers & Pages > bicol-network-monitoring > Settings > Domains & Routes** and select **Enable Cloudflare Access** beside the `workers.dev` route. Use **Manage Cloudflare Access** to configure the NOC users who are allowed in. See the [Cloudflare Workers Access instructions](https://developers.cloudflare.com/changelog/post/2025-10-03-one-click-access-for-workers/).
 
-   Configure these under Worker Settings > Variables and Secrets. `/api/health` only reports whether values are configured; ticket data endpoints validate the `Cf-Access-Jwt-Assertion` signature, issuer, audience and expiry.
+   Copy the Cloudflare Zero Trust team domain (for example, `your-team.cloudflareaccess.com`, hostname only) and the application's **Application Audience (AUD) Tag** from **Zero Trust > Access controls > Applications > your application > Edit > Additional settings**. The AUD is unique to that Access application; do not generate or guess it. Set both as non-secret Worker variables:
+   - `CF_ACCESS_TEAM_DOMAIN` — team domain hostname, without `https://`.
+   - `CF_ACCESS_AUD` — exact Application Audience (AUD) Tag.
+
+   Configure them under **Workers & Pages > bicol-network-monitoring > Settings > Variables and Secrets**. The Worker validates the `Cf-Access-Jwt-Assertion` signature, issuer, audience and expiry on data endpoints. `/api/health` only reports whether the settings are present.
 5. Set the Worker secret without committing the key:
 
    ```bash
