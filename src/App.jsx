@@ -63,9 +63,76 @@ function RawSheet({ data, loading }) {
   return <section className="panel"><div className="panel-heading"><div><div className="eyebrow">{data.tab}</div><h3>{fmt(data.rowCount)} SOURCE ROWS</h3></div><span className="muted">Synced {new Date(data.syncedAt).toLocaleString("en-PH", { timeZone: "Asia/Manila" })}</span></div><Table columns={columns} rows={rows} maxHeight={660} />{data.rowCount > 500 && <div className="table-foot">Showing first 500 of {fmt(data.rowCount)} records.</div>}</section>;
 }
 
+
+function GoogleSignInButton({ clientId, onCredential }) {
+  const host = useRef(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let timer;
+    let attempts = 0;
+    const mount = () => {
+      const identity = window.google?.accounts?.id;
+      if (!identity || !host.current) {
+        if (active && attempts++ < 40) timer = window.setTimeout(mount, 250);
+        return;
+      }
+      identity.initialize({
+        client_id: clientId,
+        callback: (response) => {
+          if (active && response?.credential) onCredential(response.credential);
+        },
+        auto_select: false,
+        cancel_on_tap_outside: true,
+      });
+      host.current.replaceChildren();
+      identity.renderButton(host.current, {
+        type: "standard", theme: "filled_black", size: "large",
+        shape: "pill", text: "signin_with", logo_alignment: "left", width: 280,
+      });
+      setReady(true);
+    };
+    mount();
+    return () => { active = false; if (timer) window.clearTimeout(timer); };
+  }, [clientId, onCredential]);
+  return <div className="google-signin-slot" ref={host}>
+    {!ready && <span className="google-loading">Loading Google sign-in…</span>}
+  </div>;
+}
+
+function AuthenticationGate({ status, clientId, missing, error, busy, onCredential }) {
+  return <div className="auth-screen">
+    <section className="auth-card">
+      <div className="auth-brand"><div className="brand-icon">B<i /></div><div><b>BICOL<span>MONITOR</span></b><small>NETWORK OPERATIONS</small></div></div>
+      <div className="auth-eyebrow">REGIONAL NETWORK OPERATIONS CENTER</div>
+      <h1>{status === "loading" ? "Checking secure access" : status === "setup" ? "Sign-in setup required" : "Welcome to Bicol Monitor"}</h1>
+      <p className="auth-description">
+        {status === "loading"
+          ? "Checking dashboard authentication and session status."
+          : status === "setup"
+            ? "Google sign-in is not configured yet. The dashboard will remain locked until the required Worker settings are added."
+            : "Sign in with an authorized Google account to view network tickets, service status, and restoration reports."}
+      </p>
+      {status === "loading" && <div className="auth-progress"><i /></div>}
+      {status === "setup" && <div className="auth-setup">
+        <b>Worker configuration still needed</b>
+        <span>{(missing || []).join(" · ") || "GOOGLE_OAUTH_CLIENT_ID · ALLOWED_GOOGLE_EMAILS · AUTH_SESSION_SECRET"}</span>
+        <small>These settings are added in Cloudflare Worker Settings → Variables and Secrets. Keep AUTH_SESSION_SECRET as a Secret.</small>
+      </div>}
+      {status !== "loading" && status !== "setup" && <>
+        <GoogleSignInButton clientId={clientId} onCredential={onCredential} />
+        {busy && <div className="auth-progress"><i /></div>}
+        {error && <div className="auth-error">{error}</div>}
+      </>}
+      <div className="auth-footnote"><span>AUTHORIZED NOC ACCOUNTS ONLY</span><span>GOOGLE SIGN-IN · SERVER-VERIFIED</span></div>
+    </section>
+  </div>;
+}
+
 export default function App() {
   const [page, setPage] = useState("overview"), [analytics, setAnalytics] = useState(null), [syncedAt, setSyncedAt] = useState(null);
   const [connection, setConnection] = useState("connecting"), [error, setError] = useState(""), [lastError, setLastError] = useState("");
+  const [authStatus, setAuthStatus] = useState("loading"), [googleClientId, setGoogleClientId] = useState(""), [authMissing, setAuthMissing] = useState([]), [authError, setAuthError] = useState(""), [authBusy, setAuthBusy] = useState(false), [user, setUser] = useState(null);
   const [autoSync, setAutoSync] = useState(true), [clock, setClock] = useState(new Date());
   const [selectedService, setSelectedService] = useState("BB"), [year, setYear] = useState(""), [province, setProvince] = useState("ALL"), [month, setMonth] = useState("ALL");
   const [sheetData, setSheetData] = useState({}), [loadingSheet, setLoadingSheet] = useState(false);
@@ -74,7 +141,7 @@ export default function App() {
   const busy = useRef(false), controller = useRef(null);
 
   const refresh = useCallback(async (quiet = false) => {
-    if (busy.current || document.visibilityState === "hidden") return;
+    if (!user || busy.current || document.visibilityState === "hidden") return;
     busy.current = true; if (!quiet || !analytics) setConnection("syncing");
     controller.current?.abort(); const aborter = new AbortController(); controller.current = aborter;
     try {
@@ -83,25 +150,48 @@ export default function App() {
       setYear((old) => old || String(result.analytics?.years?.[0] || ""));
     } catch (e) { if (e.name !== "AbortError") { setConnection("error"); setError(e.message); setLastError(e.message); } }
     finally { busy.current = false; }
-  }, [analytics]);
-  useEffect(() => { refresh(); }, []);
+  }, [analytics, user]);
   useEffect(() => {
-    if (!autoSync) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const config = await getJson("/api/auth/config");
+        if (cancelled) return;
+        setGoogleClientId(config.clientId || "");
+        setAuthMissing(config.missing || []);
+        if (!config.enabled) { setAuthStatus("setup"); return; }
+        const session = await getJson("/api/auth/me");
+        if (cancelled) return;
+        if (session.authenticated) {
+          setUser(session.user);
+          setAuthStatus("signed-in");
+        } else {
+          setAuthStatus("signed-out");
+        }
+      } catch (e) {
+        if (!cancelled) { setAuthError(e.message || "Unable to check dashboard sign-in."); setAuthStatus("error"); }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+  useEffect(() => { if (authStatus === "signed-in" && user) refresh(); }, [authStatus, user, refresh]);
+  useEffect(() => {
+    if (!autoSync || authStatus !== "signed-in" || !user) return undefined;
     const id = setInterval(() => refresh(true), 30_000);
     const visibility = () => { if (document.visibilityState === "visible") refresh(true); };
     document.addEventListener("visibilitychange", visibility);
     return () => { clearInterval(id); document.removeEventListener("visibilitychange", visibility); };
-  }, [autoSync, refresh]);
+  }, [autoSync, authStatus, user, refresh]);
   useEffect(() => { const id = setInterval(() => setClock(new Date()), 15_000); return () => clearInterval(id); }, []);
 
   const loadSheet = useCallback(async (key) => {
     const paths = { database: "/api/database", gnoc: "/api/gnoc", advisory: "/api/advisory" };
-    if (!paths[key] || sheetData[key]) return;
+    if (!user || !paths[key] || sheetData[key]) return;
     setLoadingSheet(true); setError("");
     try { const data = await getJson(paths[key]); setSheetData((old) => ({ ...old, [key]: data })); }
     catch (e) { setError(e.message); } finally { setLoadingSheet(false); }
-  }, [sheetData]);
-  useEffect(() => { if (["database", "gnoc", "advisory"].includes(page)) loadSheet(page); }, [page, loadSheet]);
+  }, [sheetData, user]);
+  useEffect(() => { if (authStatus === "signed-in" && user && ["database", "gnoc", "advisory"].includes(page)) loadSheet(page); }, [page, loadSheet, authStatus, user]);
 
   const years = analytics?.years || [], provinces = analytics?.provinces || [];
   const currentYear = year || String(years[0] || "");
@@ -135,15 +225,45 @@ export default function App() {
   const selectedRunning = running.filter((r) => r.type === selectedService);
   const phTime = clock.toLocaleString("en-PH", { timeZone: "Asia/Manila", dateStyle: "medium", timeStyle: "short" });
   const statusText = connection === "online" ? "SHEETS CONNECTED" : connection === "error" ? "CONNECTION ISSUE" : "SYNC IN PROGRESS";
+  const completeGoogleSignIn = useCallback(async (credential) => {
+    setAuthBusy(true); setAuthError("");
+    try {
+      const response = await fetch("/api/auth/session", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ credential }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Google sign-in was not accepted.");
+      setUser(result.user); setAuthStatus("signed-in"); setConnection("connecting"); setAuthError("");
+    } catch (e) {
+      setAuthError(e.message || "Google sign-in failed.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+  const signOut = useCallback(async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    } finally {
+      setUser(null); setAnalytics(null); setSheetData({}); setSyncedAt(null);
+      setAuthStatus("signed-out"); setConnection("connecting"); setError(""); setLastError(""); setAuthError("");
+    }
+  }, []);
   const exportMonthly = () => download(["Year", "Month", "Province", "Running", "Completed", "Total"], monthlyRows.map((r) => [r.year, monthName(r.month), r.province, r.running, r.completed, r.total]), `bicol-monthly-tickets-${currentYear || "all"}.csv`);
   const exportRunning = () => download(["Ticket", "Type", "Ticket Type", "Province", "Municipality", "Barangay", "Impact Type", "Affected Nodes/Links", "OLT Port", "Downtime", "ETR", "Ageing", "SLA Hours", "SLA State"], running.map((r) => [r.ticket, r.type, r.ticketType, r.province, r.municipality, r.barangay, r.impactType, r.affectedNodes, r.oltPort, r.downtime, r.etr, r.ageing, r.slaHours, r.slaState]), "bicol-running-tickets.csv");
+
+  if (authStatus !== "signed-in" || !user) {
+    return <AuthenticationGate status={authStatus} clientId={googleClientId} missing={authMissing} error={authError} busy={authBusy} onCredential={completeGoogleSignIn} />;
+  }
 
   return <div className="app-shell">
     <aside className="sidebar"><div className="brand"><div className="brand-icon">B<i /></div><div><b>BICOL<span>MONITOR</span></b><small>NETWORK OPERATIONS</small></div></div>
       <div className="nav-caption">WORKSPACE</div><nav>{NAV.map(([id, label, glyph]) => <button key={id} onClick={() => setPage(id)} className={page === id ? "active" : ""}><span className="nav-glyph">{glyph}</span>{label}{page === id && <i />}</button>)}</nav>
       <div className="sidebar-bottom"><div className={`mini-state ${connection}`}><i />{statusText}</div><small>REGIONAL NOC · BICOL REGION</small><small>OPERATIONS CONSOLE / 01</small></div>
     </aside>
-    <div className="main-column"><header className="topbar"><div className="breadcrumb"><span>NETWORK OPERATIONS</span><b>/</b><strong>{NAV.find((x) => x[0] === page)?.[1].toUpperCase()}</strong></div><div className="top-actions"><span className="top-clock">{phTime} <small>PHT</small></span><span className={`status-chip ${connection}`}><i />{statusText}</span><button className="refresh" onClick={() => refresh()} title="Refresh spreadsheet data">↻</button></div></header>
+    <div className="main-column"><header className="topbar"><div className="breadcrumb"><span>NETWORK OPERATIONS</span><b>/</b><strong>{NAV.find((x) => x[0] === page)?.[1].toUpperCase()}</strong></div><div className="top-actions"><span className="top-clock">{phTime} <small>PHT</small></span><span className={`status-chip ${connection}`}><i />{statusText}</span><span className="signed-in-email" title={user.email}>{user.email}</span><button className="refresh" onClick={() => refresh()} title="Refresh spreadsheet data">↻</button><button className="sign-out" onClick={signOut}>SIGN OUT</button></div></header>
       <main className="content">
         {error && <div className="error-banner"><b>Spreadsheet synchronization notice</b><span>{error}</span><button onClick={() => refresh()}>RETRY</button></div>}
 
@@ -229,7 +349,10 @@ export default function App() {
           <div className="two-panels"><section className="panel"><div className="panel-heading"><h3>SPREADSHEET CONNECTION</h3><Chip tone={connection === "online" ? "success" : connection === "error" ? "danger" : "warning"}>{statusText}</Chip></div>
             <Setting label="Source" value="Google Sheets API · server-side"/><Setting label="Spreadsheet ID" value="Configured on Cloudflare Worker"/><Setting label="Tabs read" value="DATABASE · DAILY REPORT · GNOC · OUTAGE ADVISORY"/><Setting label="Last successful sync" value={syncedAt ? new Date(syncedAt).toLocaleString("en-PH", { timeZone: "Asia/Manila" }) : "Not connected"}/><Setting label="Polling" value="30 seconds · pauses in inactive tabs"/><Setting label="Last error" value={lastError || "None"}/><button className="secondary-button" onClick={() => refresh()}>TEST / REFRESH CONNECTION</button>
           </section><section className="panel"><div className="panel-heading"><h3>RESTORATION SLA TARGETS</h3><Chip>ACTIVE</Chip></div>{SERVICE_TYPES.map((t) => <div className="rule" key={t}><Chip tone={TONE[t]}>{t}</Chip><b>{SLA_HOURS[t]} HOURS</b><span>Downtime to restoration / current time</span></div>)}<Setting label="Completed month" value="MONTH COMPLETED + YEAR COMPLETED; restored-date fallback"/><Setting label="Running month" value="DOWNTIME timestamp"/><Setting label="Province list" value="Derived from source ticket records"/></section></div>
-          <section className="panel"><div className="panel-heading"><h3>SECURITY & DATA QUALITY</h3></div><p className="settings-copy">Google service-account credentials are never sent to the browser. Store the full JSON key as the Cloudflare Worker secret <code>GOOGLE_SERVICE_ACCOUNT_JSON</code>. Grant the service account Viewer access to the spreadsheet. The Worker uses the read-only Google Sheets scope.</p>
+          <section className="panel"><div className="panel-heading"><h3>SECURITY & DATA QUALITY</h3></div><p className="settings-copy">Dashboard users sign in with Google. The Worker verifies the Google ID token signature, issuer, audience, expiry, and verified email, then checks the email against <code>ALLOWED_GOOGLE_EMAILS</code>. Session cookies are HttpOnly, Secure, and signed server-side. Google Sheets service-account credentials remain server-side and use read-only spreadsheet scope.</p>
+            <Setting label="Authentication" value="Google Identity Services · authorized email allowlist"/>
+            <Setting label="Allowed accounts" value="Cloudflare Worker variable: ALLOWED_GOOGLE_EMAILS"/>
+            <Setting label="Session lifetime" value="8 hours · signed HttpOnly cookie"/>
             <div className="quality-grid">{Object.entries(analytics?.quality || {}).map(([key, value]) => <div key={key}><b>{fmt(value)}</b><span>{key.replace(/([A-Z])/g, " $1").toUpperCase()}</span></div>)}</div>
           </section>
         </>}
