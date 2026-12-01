@@ -15,7 +15,11 @@ const phDate = (v) => v && v !== "—" ? formatDateTime(v) : "—";
 async function getJson(path, signal) {
   const response = await fetch(path, { cache: "no-store", signal, headers: { accept: "application/json" } });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `${path} failed (${response.status}).`);
+  if (!response.ok) {
+    const error = new Error(data.error || `${path} failed (${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 function download(headers, rows, filename) {
@@ -148,7 +152,15 @@ export default function App() {
       const result = await getJson("/api/overview", aborter.signal);
       setAnalytics(result.analytics); setSyncedAt(result.syncedAt || new Date().toISOString()); setConnection("online"); setError(""); setLastError("");
       setYear((old) => old || String(result.analytics?.years?.[0] || ""));
-    } catch (e) { if (e.name !== "AbortError") { setConnection("error"); setError(e.message); setLastError(e.message); } }
+    } catch (e) {
+      if (e.name !== "AbortError") {
+        if (e.status === 401) {
+          setUser(null); setAnalytics(null); setSheetData({}); setAuthStatus("signed-out");
+          setAuthError("Your sign-in session expired. Please sign in again.");
+        }
+        setConnection("error"); setError(e.message); setLastError(e.message);
+      }
+    }
     finally { busy.current = false; }
   }, [analytics, user]);
   useEffect(() => {
