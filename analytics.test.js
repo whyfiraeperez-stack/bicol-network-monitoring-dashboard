@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildDashboardAnalytics, SLA_HOURS } from "../src/lib/analytics.js";
+import { buildDashboardAnalytics, SLA_HOURS } from "./src/analytics.js";
 
 const database = [
   ["TICKET", "STATUS", "TYPE", "PROVINCE", "DOWNTIME", "DATE RESTORED", "MONTH COMPLETED", "YEAR COMPLETED"],
