@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SERVICE_TYPES, SLA_HOURS, csvFromGrid, formatDateTime, monthName } from "./lib/analytics.js";
+import { SERVICE_TYPES, SLA_HOURS, csvFromGrid, formatDateTime, monthName } from "./analytics.js";
 
 const NAV = [
   ["overview", "Overview", "◫"], ["services", "Service summary", "◈"],
