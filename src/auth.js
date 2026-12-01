@@ -1,6 +1,6 @@
 export function parseAllowedGoogleEmails(value) {
   return String(value || "")
-    .split(/[;,\\s]+/)
+    .split(/[;,\s]+/)
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean);
 }
