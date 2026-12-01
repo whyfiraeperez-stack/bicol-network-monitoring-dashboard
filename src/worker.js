@@ -1,3 +1,5 @@
+import { parseAllowedGoogleEmails, isAllowedGoogleEmail } from "./auth.js";
+
 const ALIASES = { GNOC: ["GNOC", "GNOC UPDATE"] };
 let tokenCache, tokenExpiry = 0, titlesCache, titlesExpiry = 0, cachedSpreadsheet;
 let googleKeysCache = null, googleKeysExpiry = 0;
@@ -14,18 +16,12 @@ function decodeBase64Url(value) {
   const padded = normalized + "=".repeat((4 - normalized.length % 4) % 4);
   return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
 }
-function parseAllowlist(value) {
-  return String(value || "").split(/[;,\s]+/).map((email) => email.trim().toLowerCase()).filter(Boolean);
-}
 function authSetup(env) {
   const missing = [];
   if (!env.GOOGLE_OAUTH_CLIENT_ID) missing.push("GOOGLE_OAUTH_CLIENT_ID");
-  if (!parseAllowlist(env.ALLOWED_GOOGLE_EMAILS).length) missing.push("ALLOWED_GOOGLE_EMAILS");
+  if (!parseAllowedGoogleEmails(env.ALLOWED_GOOGLE_EMAILS).length) missing.push("ALLOWED_GOOGLE_EMAILS");
   if (!env.AUTH_SESSION_SECRET || String(env.AUTH_SESSION_SECRET).length < 32) missing.push("AUTH_SESSION_SECRET (at least 32 characters)");
   return { enabled: missing.length === 0, missing };
-}
-function isAllowedEmail(email, env) {
-  return parseAllowlist(env.ALLOWED_GOOGLE_EMAILS).includes(String(email || "").trim().toLowerCase());
 }
 async function fetchRetry(url, options = {}, attempts = 3) {
   let lastError;
@@ -130,7 +126,7 @@ async function verifyGoogleCredential(credential, env) {
   if (!claims.sub || !claims.email || !(claims.email_verified === true || claims.email_verified === "true")) {
     throw new Error("A verified Google account email is required.");
   }
-  if (!isAllowedEmail(claims.email, env)) {
+  if (!isAllowedGoogleEmail(claims.email, env.ALLOWED_GOOGLE_EMAILS)) {
     const error = new Error("This Google account is not on the Bicol NOC access list. Ask the dashboard administrator to add your email.");
     error.status = 403;
     throw error;
@@ -166,7 +162,7 @@ async function verifySession(request, env) {
     const claims = JSON.parse(decoder.decode(decodeBase64Url(parts[0])));
     const now = Math.floor(Date.now() / 1000);
     if (!claims.sub || !claims.email || !Number.isFinite(Number(claims.exp)) || Number(claims.exp) <= now) return null;
-    if (!isAllowedEmail(claims.email, env)) return null;
+    if (!isAllowedGoogleEmail(claims.email, env.ALLOWED_GOOGLE_EMAILS)) return null;
     return { sub: String(claims.sub), email: String(claims.email), name: String(claims.name || claims.email), picture: String(claims.picture || "") };
   } catch {
     return null;
@@ -186,7 +182,7 @@ async function handleApi(request, env) {
       spreadsheetConfigured: Boolean(env.GOOGLE_SPREADSHEET_ID),
       sheetsCredentialsConfigured: Boolean(env.GOOGLE_SERVICE_ACCOUNT_JSON),
       googleSignInConfigured: Boolean(env.GOOGLE_OAUTH_CLIENT_ID),
-      allowedAccountsConfigured: Boolean(parseAllowlist(env.ALLOWED_GOOGLE_EMAILS).length),
+      allowedAccountsConfigured: Boolean(parseAllowedGoogleEmails(env.ALLOWED_GOOGLE_EMAILS).length),
       sessionSigningConfigured: Boolean(env.AUTH_SESSION_SECRET && String(env.AUTH_SESSION_SECRET).length >= 32),
       authenticationConfigured: setup.enabled,
       checkedAt: new Date().toISOString(),
