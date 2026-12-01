@@ -174,7 +174,7 @@ export default function App() {
     })();
     return () => { cancelled = true; };
   }, []);
-  useEffect(() => { if (authStatus === "signed-in" && user) refresh(); }, [authStatus, user, refresh]);
+  useEffect(() => { if (authStatus === "signed-in" && user) refresh(); }, [authStatus, user]);
   useEffect(() => {
     if (!autoSync || authStatus !== "signed-in" || !user) return undefined;
     const id = setInterval(() => refresh(true), 30_000);
