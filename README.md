@@ -1,38 +1,90 @@
 # Bicol Network Monitoring
 
-A desktop-first network operations dashboard for regional outage visibility, monthly ticket reporting, service availability summaries, SLA monitoring, and operational registers.
+A desktop-first network operations dashboard for outage visibility, monthly ticket reporting, service availability summaries, SLA monitoring, and operational registers.
 
 ## Architecture
 
-- **Frontend:** React 18 + Vite, custom dark NOC interface.
+- **Frontend:** React 18 + Vite with a custom dark NOC interface.
 - **Backend:** Cloudflare Worker serving static assets and same-origin JSON APIs.
-- **Data source:** Google Sheets API using a server-side service account.
+- **User authentication:** Google Identity Services, verified by the Worker using Google's rotating public signing keys.
+- **Authorization:** Exact email allowlist in the Worker variable `ALLOWED_GOOGLE_EMAILS`.
+- **Session:** Eight-hour signed, HttpOnly, Secure, SameSite=Lax cookie. Signing key stays in a Cloudflare Worker Secret.
+- **Data source:** Google Sheets API using a separate server-side service account.
 - **Analytics:** `src/analytics.js` normalizes source fields, groups monthly activity by province, calculates SLA status, reads the DAILY REPORT matrix, and surfaces data-quality exceptions.
 
-Google credentials never enter the browser bundle. The Worker uses the read-only Sheets OAuth scope. No spreadsheet export or source records are committed to this repository.
+Google sign-in and Google Sheets access are separate identities. Dashboard users do not receive the spreadsheet service-account credentials. No spreadsheet export or ticket records are committed to this repository.
 
 ## Workbook tabs used
 
-- `DATABASE` — ticket history and the monthly/SLA calculations.
+- `DATABASE` — ticket history and monthly/SLA calculations.
 - `DAILY REPORT` — BB, OLT, LCP and NAP UP/DOWN/TOTAL/province summary matrix.
 - `GNOC` (or `GNOC UPDATE`) — GNOC register.
 - `OUTAGE ADVISORY` — advisory register.
 
-The database is read dynamically by header names where possible. Source column positions in the current operating guide are also used by the full database page (A: ticket, B: status, E: province, H: type). Legacy source labels such as `TYPE/PROVINCE` are supported. Database display preserves the source header order.
+The current database mapping supports the documented source columns: A ticket, B status, E province, F municipality, G barangay, H type, I ticket type, J affected nodes/links, K OLT port, L downtime, M ETR, N date restored, O RFO, P RFO remarks, Q action taken, R affected clients, S ageing days, T ageing hours, U SLA, V month completed, and X year completed.
 
 ## Reporting rules
 
 - Running tickets are assigned to their **downtime month**.
-- Completed tickets use **MONTH COMPLETED + YEAR COMPLETED**; when these fields are empty or malformed, the restoration date is used as the fallback.
-- Province is selected from source data. No fixed three-province assumption is used; the current cached historical export contains Albay, Camarines Norte, Camarines Sur, Masbate and Sorsogon.
+- Completed tickets use **MONTH COMPLETED + YEAR COMPLETED**; when empty or malformed, restoration date is the fallback.
+- Province is selected from source data rather than hard-coded.
 - BB SLA: **8 hours**.
 - OLT SLA: **12 hours**.
 - LCP SLA: **24 hours**.
 - NAP SLA: **24 hours**.
-- Completed ticket elapsed time = `DATE RESTORED - DOWNTIME`.
-- Running ticket elapsed time = current time minus `DOWNTIME`.
-- Invalid, missing, or negative elapsed periods are marked **unknown** and reported as data-quality exceptions rather than counted as compliant.
-- UP/DOWN/TOTAL equipment counts are read from `DAILY REPORT`. They are not estimated from the outage-ticket list.
+- Completed elapsed time = `DATE RESTORED - DOWNTIME`.
+- Running elapsed time = current time minus `DOWNTIME`.
+- Invalid, missing, or negative elapsed periods are marked unknown and surfaced as data-quality exceptions.
+- UP/DOWN/TOTAL equipment counts come from `DAILY REPORT`; they are not estimated from the outage-ticket list.
+
+## Google sign-in setup (no Cloudflare Access dependency)
+
+Create a Google OAuth **Web application** client ID. Follow Google's [official setup guide](https://developers.google.com/identity/oauth2/web/guides/get-google-api-clientid):
+
+1. Open Google Cloud Console → Google Auth Platform → Clients.
+2. Create a client with application type **Web application**.
+3. Add the exact dashboard origin under **Authorized JavaScript origins**. For the currently used live dashboard, this may be `https://regional-network-monitoring.almasorupdate.workers.dev`; use the exact hostname that operators open in their browser. Do not add a path or trailing slash.
+4. Copy the Web client ID. This is a public client identifier, not a client secret.
+5. Add authorized NOC Google account email addresses to the Worker allowlist. Only listed accounts can obtain a dashboard session.
+
+For temporary OAuth consent-screen testing, add each NOC user as a test user if the app remains in Testing. For wider rollout, review the Google Auth Platform publishing status and applicable verification requirements.
+
+## Cloudflare Worker configuration
+
+This project does **not** require Cloudflare Zero Trust or Cloudflare Access for its sign-in flow. Configure the following under **Workers & Pages → bicol-network-monitoring → Settings → Variables and Secrets**.
+
+### Plain-text variables
+
+- `GOOGLE_SPREADSHEET_ID` — the spreadsheet ID.
+- `GOOGLE_OAUTH_CLIENT_ID` — the Google OAuth Web application client ID.
+- `ALLOWED_GOOGLE_EMAILS` — comma-, semicolon-, or whitespace-separated exact account emails, for example `noc1@gmail.com,noc2@gmail.com`.
+
+### Secrets
+
+- `GOOGLE_SERVICE_ACCOUNT_JSON` — complete Google service-account JSON key.
+- `AUTH_SESSION_SECRET` — random secret of at least 32 characters, used to sign dashboard sessions.
+
+Generate a session secret locally with:
+
+```bash
+openssl rand -base64 48
+```
+
+Paste its output directly into the Cloudflare Secret field. Do not commit it, send it in chat, or add it to `.env` files that are committed to GitHub.
+
+Share the spreadsheet with the service-account email as **Viewer** and ensure the Google Sheets API is enabled in its Google Cloud project. The Worker uses the read-only Sheets OAuth scope.
+
+## Authentication behavior
+
+- `GET /api/auth/config` exposes only the public Google Web client ID and whether setup is complete.
+- Google Identity Services returns an ID token to the browser after sign-in.
+- The Worker verifies Google's token signature using the rotating Google JWKS, then checks issuer, audience, expiry, verified email, and the exact email allowlist.
+- The Worker issues an eight-hour HttpOnly, Secure, SameSite=Lax signed session cookie.
+- All ticket-data API routes require a valid session and re-check the allowlist.
+- `POST /api/auth/logout` expires the session cookie.
+- `GET /api/health` reports configuration flags only; it does not return credentials or spreadsheet data.
+
+Do not disable these checks or expose data endpoints without authentication. If a NOC account is removed from `ALLOWED_GOOGLE_EMAILS`, its existing session will no longer authorize data requests.
 
 ## Local development
 
@@ -44,66 +96,45 @@ npm test
 npm run build
 ```
 
-For Vite frontend development, run `npm run dev`. Its `/api` proxy expects a Worker dev server at `127.0.0.1:8787`; run `npm run dev:worker` in a second terminal after building `dist`. Local data API access remains protected by the same Cloudflare Access verification, so use the protected deployed hostname for live data validation. No fake ticket data is bundled.
+Run `npm run dev` for the Vite frontend and `npm run dev:worker` for the Worker. Configure the same variables/secrets in the local Wrangler environment before testing sign-in. Add `http://localhost:5173` to Authorized JavaScript origins for local sign-in tests.
 
-## Cloudflare Worker deployment
+## Deployment
 
 This project uses Cloudflare Workers Static Assets (not Pages).
 
-1. Confirm the Google Sheets API is enabled in the Google Cloud project.
-2. Share the workbook with the service account email as **Viewer**.
-3. Set the Worker variable `GOOGLE_SPREADSHEET_ID` to the workbook ID.
-4. Enable Cloudflare Access on the Worker's `workers.dev` hostname (or protect the custom hostname with a Cloudflare Access self-hosted application). In Cloudflare, go to **Workers & Pages > bicol-network-monitoring > Settings > Domains & Routes** and select **Enable Cloudflare Access** beside the `workers.dev` route. Use **Manage Cloudflare Access** to configure the NOC users who are allowed in. See the [Cloudflare Workers Access instructions](https://developers.cloudflare.com/changelog/post/2025-10-03-one-click-access-for-workers/).
+```bash
+npm install
+npm test
+npm run build
+npx wrangler deploy
+```
 
-   Copy the Cloudflare Zero Trust team domain (for example, `your-team.cloudflareaccess.com`, hostname only) and the application's **Application Audience (AUD) Tag** from **Zero Trust > Access controls > Applications > your application > Edit > Additional settings**. The AUD is unique to that Access application; do not generate or guess it. Set both as non-secret Worker variables:
-   - `CF_ACCESS_TEAM_DOMAIN` — team domain hostname, without `https://`.
-   - `CF_ACCESS_AUD` — exact Application Audience (AUD) Tag.
+After deployment, verify:
 
-   Configure them under **Workers & Pages > bicol-network-monitoring > Settings > Variables and Secrets**. The Worker validates the `Cf-Access-Jwt-Assertion` signature, issuer, audience and expiry on data endpoints. `/api/health` only reports whether the settings are present.
-5. Set the Worker secret without committing the key:
-
-   ```bash
-   npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON
-   ```
-
-   Paste the complete JSON key when prompted.
-6. Build and deploy:
-
-   ```bash
-   npm install
-   npm run build
-   npx wrangler deploy
-   ```
-7. Verify `/api/health` reports `ok: true` and `accessConfigured: true`. Sign in through Cloudflare Access before testing `/api/overview` and confirm it returns live analytics. Data APIs return 401/503 when Access is absent or not configured.
-
-The known workbook ID used by the existing Bicol NOC installation is configured in `wrangler.toml`. Replace it there if the new workbook has a different ID. The `.env.example` is documentation only; secrets belong in Cloudflare. Do not expose this dashboard on an unrestricted public hostname because ticket details include operational network and location information.
+1. `/api/health` reports `authenticationConfigured: true`, `spreadsheetConfigured: true`, and `sheetsCredentialsConfigured: true`.
+2. `/api/auth/config` reports `enabled: true`.
+3. The sign-in page displays Google's sign-in button.
+4. An allowlisted Google account can sign in and load `/api/overview`.
+5. An account not in the allowlist is rejected with HTTP 403.
+6. Signing out expires the session and protected data APIs return HTTP 401.
 
 ## API routes
 
-- `GET /api/health` — Worker and workbook connection details (never returns credentials).
+- `GET /api/health` — configuration flags only.
+- `GET /api/auth/config` — Google sign-in setup status and public client ID.
+- `GET /api/auth/me` — current session status.
+- `POST /api/auth/session` — verify Google ID token and issue the signed session cookie.
+- `POST /api/auth/logout` — clear the session.
 - `GET /api/overview` — analytics based on DATABASE and DAILY REPORT.
-- `GET /api/database` — full DATABASE header/rows.
+- `GET /api/database` — full DATABASE headers and rows.
 - `GET /api/gnoc` — GNOC rows.
 - `GET /api/advisory` — OUTAGE ADVISORY rows.
 
-The dashboard refreshes the overview every 30 seconds while the browser tab is visible. Large source tables are fetched on demand when their pages are opened. The database view supports search, status/type/province filters, column sorting, paging, and CSV export.
+The dashboard refreshes the overview every 30 seconds while signed in and the browser tab is visible. Large source tables are fetched on demand. The database view supports search, status/type/province filters, column sorting, paging, and CSV export.
 
 ## First-release scope
 
-This release is **read-only**. The Outage Advisory and GNOC sheets are presented for viewing/export; no write-back is enabled because editable cell addresses, ownership, and write permissions must be confirmed before any change is made to operational records.
-
-## Create the new GitHub repository
-
-The intended repository name is `bicol-network-monitoring-dashboard`. After extracting this source package and signing in with GitHub CLI (`gh auth login`), run:
-
-```bash
-git init -b main
-git add .
-git commit -m "Initial Bicol Network Monitoring dashboard"
-gh repo create bicol-network-monitoring-dashboard --private --source=. --remote=origin --push
-```
-
-It is private by default because ticket records contain operational network details. The project does not include the 8 MB historical spreadsheet export or any service-account credential.
+This release is **read-only**. The Outage Advisory and GNOC sheets are presented for viewing/export; write-back stays disabled until editable cell addresses, ownership, and write permissions are confirmed.
 
 ## Tests
 
