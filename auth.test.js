@@ -7,7 +7,7 @@ test("parses comma-separated allowlists and normalizes case", () => {
 });
 
 test("accepts semicolons and whitespace as separators", () => {
-  assert.deepEqual(parseAllowedGoogleEmails("a@example.com; b@example.com\\nC@example.com"), ["a@example.com", "b@example.com", "c@example.com"]);
+  assert.deepEqual(parseAllowedGoogleEmails("a@example.com; b@example.com\nC@example.com"), ["a@example.com", "b@example.com", "c@example.com"]);
 });
 
 test("ignores empty allowlist values", () => {
