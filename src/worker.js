@@ -107,7 +107,7 @@ async function handleApi(request, env) {
     const token = await getToken(env), titles = await getTitles(env, token);
     if (path === "/api/overview") {
       const [database, daily] = await Promise.all([readTab("DATABASE", env, token, titles), readTab("DAILY REPORT", env, token, titles)]);
-      const { buildDashboardAnalytics } = await import("./lib/analytics.js");
+      const { buildDashboardAnalytics } = await import("./analytics.js");
       return json({ syncedAt: new Date().toISOString(), analytics: buildDashboardAnalytics(database.values, daily.values, new Date()), tabs: { database: database.tab, dailyReport: daily.tab } });
     }
     const requested = ({ "/api/database": "DATABASE", "/api/gnoc": "GNOC", "/api/advisory": "OUTAGE ADVISORY" })[path];
