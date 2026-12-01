@@ -1,0 +1,19 @@
+name = "bicol-network-monitoring"
+main = "src/worker.js"
+compatibility_date = "2026-11-12"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[vars]
+GOOGLE_SPREADSHEET_ID = "1DgYA7-nM4DoVg70YOEGlu4Au7nb7xNpdSzyW8BZFsOg"
+
+[observability]
+enabled = true
+
+[observability.logs]
+head_sampling_rate = 1
+invocation_logs = true
